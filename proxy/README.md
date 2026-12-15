@@ -67,6 +67,20 @@ npx wrangler deploy
 
 ---
 
+## v1.3.0 (2026-12-15) — 데모 만료 대비 시연 폴백
+
+CODEF 데모는 신청일부터 1개월(**2026-12-19 만료**)이고, 이후 계속 쓰려면 정식 계약이 필요합니다. 다온은 공모전용이라 유지비 0원을 지키기 위해, 만료 뒤에도 시연 화면이 끊기지 않도록 워커에 자동 폴백을 넣었습니다.
+
+- **넘어가는 조건(인프라 실패)**: 토큰 발급 실패(만료·키 오류·401), 연결 실패·시간 초과, 기관 응답 HTTP 401/403/5xx, `CF-00401`·`CF-00403`·`CF-09992`·`CF-99997`·`CF-00013`·`CF-00014`.
+- **넘어가지 않는 것(입력 오류)**: 주소 `CF-13005`·`CF-13006`, 주민번호 `CF-12100`, 인증 미완료 `CF-03002`·`CF-12872`. 가짜 성공으로 덮지 않고 지금처럼 오류를 보여 줍니다.
+- 폴백 응답은 `status:'done'` + `normalized` + `mock:true` + `fallback:true`입니다. 1차·2차 요청 모두 바로 완료되므로 화면이 인증 대기(270초)에 걸려 시간 초과로 끝나지 않습니다.
+- 화면은 `mock:true`를 보고 **'모의 응답'**으로 표시하고, 상단 바는 `/api/health`의 `mode:'fallback'`을 받아 **'시연 모드'**로 바뀝니다. 실제 조회인 척하지 않습니다.
+- `/api/health`에 `live`(토큰 발급 확인)·`fallback`(설정)·`mode`(`live|mock|fallback|offline|unknown`)를 추가했습니다. health가 토큰을 한 번 확인하므로, 데모가 끝나면 화면이 바로 시연 모드로 뜹니다(토큰은 캐시되어 비용 없음).
+- 12-19 당일에 따로 실행할 일은 없습니다(자동). 다시 실제 조회를 켜려면 정식 키를 넣고 `CODEF_ENV=api`로 바꾸면 됩니다.
+- CODEF **샌드박스**(`sandbox.codef.io`, SDK 공용 자격)도 확인했지만 응답이 `김**`·`201******`처럼 마스킹돼 시연 화면에 쓰기 어려워 폴백 대상에서 뺐습니다.
+
+---
+
 ## 환경변수
 
 | 이름 | 필수 | 설명 |
@@ -78,6 +92,8 @@ npx wrangler deploy
 | `PROXY_TOKEN` | | 지정하면 `X-Daon-Token` 헤더가 같아야 응답. 남용 방지용 |
 | `CODEF_MOCK` | | `1`이면 CODEF를 부르지 않고 **모의 응답**. 응답에 `mock:true`가 붙고 화면에도 '모의 응답'으로 표시됩니다. 연결 화면 확인용 |
 | `CODEF_TIMEOUT_MS` | | CODEF 호출 제한시간(기본 30000) |
+| `CODEF_TOKEN_TIMEOUT_MS` | | CODEF 토큰 발급 제한시간(기본 10000) |
+| `CODEF_FALLBACK` | | `auto`(기본) 또는 `off`. **auto면 CODEF 데모 만료·장애 때 오류 대신 시연 데이터로 응답**합니다(아래 v1.3.0). `off`면 예전처럼 오류를 그대로 돌려줍니다 |
 | `ANTHROPIC_API_KEY` | | 다온 채팅의 Claude 응답용 API 키 (**secret**, 유료). 있으면 Claude, 없으면 Cloudflare Workers AI(`wrangler.toml`의 `[ai]` 바인딩, 키 불필요·무료 한도 내)로 답함 |
 | `AI_MODEL` | | Workers AI 모델 (기본 `@cf/google/gemma-3-12b-it`) |
 | `CLAUDE_MODEL` | | 채팅 모델 (기본 `claude-haiku-5-5`) |

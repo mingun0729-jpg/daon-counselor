@@ -2705,6 +2705,11 @@ body.easy .qchip{font-size:16px}
      기관이 발급한 원본 PDF를 대신하지 않으며, 화면에는 '원본 대체 아님'을 명시한다. */
   function realHead(d) {
     var n = state.real[d.id] || {};
+    if (n.__mock) {
+      /* 시연 폴백/모의 응답 — 기관에서 받은 값이 아니라고 문서에도 그대로 적는다. */
+      return '<div class="doc-head"><span class="doc-badge real">● 시연용 조회 결과(요약) · 모의 응답</span>' +
+        '<span class="doc-no">' + esc(n.docNo || n.issueNo || '') + ' · ' + esc(todayStr()) + ' 정리</span></div>';
+    }
     return '<div class="doc-head"><span class="doc-badge real">● 실제 기관 조회 결과(요약) · CODEF 경유</span>' +
       '<span class="doc-no">' + esc(n.docNo || n.issueNo || '') + ' · ' + esc(todayStr()) + ' 정리</span></div>';
   }
@@ -2741,11 +2746,11 @@ body.easy .qchip{font-size:16px}
     }
     var body = realHead(d) +
       '<h1>' + esc(REAL_DOC_TITLE[d.id] || d.name) + '</h1>' +
-      '<p class="sub">' + esc((AGENT_DOC_META[d.id] || {}).summary || '') + ' · ' + esc(n.__mock ? '모의 응답(CODEF_MOCK)' : 'CODEF 간편인증 조회') + '</p>' +
+      '<p class="sub">' + esc((AGENT_DOC_META[d.id] || {}).summary || '') + ' · ' + esc(n.__mock ? '모의 응답(시연 데이터)' : 'CODEF 간편인증 조회') + '</p>' +
       '<table>' + tbl + '</table>' + extra +
       '<p class="note">※ 이 파일은 다온이 기관 응답에서 항목을 추려 만든 <b>요약본</b>입니다. 기관이 발급한 원본 증명서(PDF)를 대신하지 않으며, 실제 제출처가 원본을 요구하면 기관에서 직접 발급받아 주세요.</p>' +
       '<div class="issuer">' + esc((AGENT_DOC_META[d.id] || {}).agency || '') + ' <span class="stamp">조회<br>확인</span></div>' +
-      '<p class="foot">※ CODEF API 경유 조회값 · ' + esc(todayStr()) + ' 정리 · 다온(DAON) 프로토타입.</p>';
+      '<p class="foot">※ ' + (n.__mock ? '시연 응답값' : 'CODEF API 경유 조회값') + ' · ' + esc(todayStr()) + ' 정리 · 다온(DAON) 프로토타입.</p>';
     return docShell(REAL_DOC_TITLE[d.id] || d.name, body, REAL_WM);
   }
   function docTitleOf(d) { return DOC_TITLE[d.id] || d.name; }
@@ -5651,6 +5656,16 @@ body.easy .qchip{font-size:16px}
     e.code = code || '';
     return e;
   }
+  /* health가 '실제 기관 조회가 지금은 안 된다'고 말하는 상태인가.
+     워커는 CODEF 토큰 발급을 확인해 mode:'live'|'fallback'을 돌려준다. 옛 워커(mode 없음)면
+     live 값을 믿을 수 없으므로 '실제 조회중'으로 본다. */
+  function codefDemoMode(h) {
+    if (!h) { return false; }
+    if (h.mock) { return true; }
+    if (h.mode === 'fallback' || h.mode === 'offline') { return true; }
+    if (h.live === false && h.fallback !== false) { return true; }
+    return false;
+  }
 
   function updateCfgBar() {
     var bar = $('#cfgBar'), txt = $('#cfgBarTxt');
@@ -5667,6 +5682,11 @@ body.easy .qchip{font-size:16px}
         txt.innerHTML = '<b>프록시 연결됨 · 모의 모드</b>실제 기관 조회가 아닙니다(연결 시험용).';
       } else if (!h.configured) {
         txt.innerHTML = '<b>프록시 연결됨 · 키 미설정</b>Worker에 CODEF 키를 넣어야 실제 조회됩니다.';
+      } else if (codefDemoMode(h)) {
+        /* CODEF 데모 기간이 끝나거나 기관 연결이 막힌 상태 — 빨간 오류가 아니라 '시연 모드'로
+           중립적으로 알린다. 3단계 조회는 시연 데이터로 그대로 진행된다. */
+        bar.classList.add('mock');
+        txt.innerHTML = '<b>시연 모드</b>실제 기관 조회 대신 시연 데이터로 진행합니다 · 화면 흐름은 그대로입니다.';
       } else {
         bar.classList.add('on');
         txt.innerHTML = '<b>실제 기관 조회 켜짐</b>' + esc(h.env === 'api' ? '정식' : '데모') + ' 서버 · 정부24·건강보험공단 간편인증 사용 가능.';
@@ -5730,6 +5750,11 @@ body.easy .qchip{font-size:16px}
       txt.innerHTML = '<b>연결됨 · CODEF 키 미설정</b>Worker에 CODEF_CLIENT_ID·SECRET을 넣어 주세요.';
       return;
     }
+    if (codefDemoMode(h)) {
+      box.classList.add('mock');
+      txt.innerHTML = '<b>연결됨 · 시연 모드</b>CODEF 기관 조회가 지금은 안 됩니다 · 조회는 시연 데이터로 진행합니다.';
+      return;
+    }
     box.classList.add('on');
     txt.innerHTML = '<b>연결됨 · ' + esc(h.env === 'api' ? '정식' : '데모') + ' 서버</b>실제 기관 조회를 사용할 수 있습니다.';
   }
@@ -5766,6 +5791,7 @@ body.easy .qchip{font-size:16px}
         if (msg) {
           msg.textContent = d.mock ? '연결됨 · 모의 모드 (실제 조회 아님)'
             : !d.configured ? '연결됨 · CODEF 키가 아직 없습니다.'
+            : codefDemoMode(d) ? '연결됨 · 시연 모드 (실제 기관 조회 대신 시연 데이터)'
             : '연결됨 · ' + (d.env === 'api' ? '정식' : '데모') + ' 서버 · 실제 조회 사용 가능';
         }
         return true;
@@ -6230,7 +6256,11 @@ body.easy .qchip{font-size:16px}
     var lb = $('#loginBody');
     if (!lb) { return; }
     var sub = $('#loginSub');
-    if (sub) { sub.textContent = '실제 기관 조회 · ' + (codef.health && codef.health.env === 'api' ? '정식' : '데모') + ' 서버'; }
+    if (sub) {
+      sub.textContent = codefDemoMode(codef.health)
+        ? '시연 모드 · 시연 데이터로 진행'
+        : '실제 기관 조회 · ' + (codef.health && codef.health.env === 'api' ? '정식' : '데모') + ' 서버';
+    }
     var total = realState.queue.length;
     var cur = Math.min(realState.idx + 1, total);
     var html = '';

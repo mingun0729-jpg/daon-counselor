@@ -29,6 +29,13 @@
  *   CODEF_MOCK           "1"이면 CODEF를 호출하지 않고 고정 응답을 돌려준다(연결 시험용).
  *                        응답에 mock:true가 붙고, 화면도 '모의 응답'으로 표시한다.
  *   CODEF_TIMEOUT_MS     CODEF 호출 제한시간 (기본 30000)
+ *   CODEF_TOKEN_TIMEOUT_MS  CODEF 토큰 발급 제한시간 (기본 10000)
+ *   CODEF_FALLBACK       auto(기본) | off
+ *                        auto면 CODEF 쪽 '인프라 실패'(토큰 발급 실패·401/403·타임아웃·
+ *                        연결 실패·권한/토큰 오류 코드)일 때 오류 대신 시연 데이터로
+ *                        응답한다. 데모 만료(2026-12-19) 뒤에도 시연 화면이 끊기지 않게
+ *                        하는 장치다. 주소·주민번호 같은 입력 오류는 그대로 오류로 남는다.
+ *                        off면 예전처럼 오류를 그대로 돌려준다.
  *
  * 실제 스펙 근거(developer.codef.io, 2026-11-19 확인)
  *   · 토큰  : POST https://oauth.codef.io/oauth/token  grant_type=client_credentials, Basic 인증
@@ -141,6 +148,84 @@ const PRODUCTS = {
 
 /* 토큰 캐시(인스턴스 메모리). access_token은 약 7일 유효. */
 let tokenCache = { key: '', token: '', exp: 0 };
+
+/* ------------------------------------------------- 시연 폴백(만료 대비) */
+/*
+ * CODEF 데모는 신청일부터 1개월(2026-12-19 만료) 뒤 토큰 발급이 막힌다. 그날 심사위원이
+ * 3단계 '기관 조회'를 눌렀을 때 빨간 오류 상자로 끝나지 않도록, 다온은 CODEF가 '아예 닿지
+ * 않거나 자격이 죽은' 경우에만 시연 데이터(mock)로 자연스럽게 넘어간다.
+ *
+ * 넘어가는 조건(인프라 실패) — 사용자가 손댈 수 없는 것
+ *   · 토큰 발급 실패(데모/정식 만료, 키 오류, 401)  proxy_token_failed · proxy_no_keys
+ *   · 연결 실패·시간 초과                            proxy_upstream · 504
+ *   · 기관 응답이 HTTP 401/403/5xx
+ *   · 권한·토큰·클라이언트 설정 오류 코드            CF-00401 · CF-09992 · CF-99997 · CF-00013 · CF-00014
+ *
+ * 넘어가지 않는 것 — 사용자가 고칠 수 있는 입력 오류는 그대로 돌려준다(가짜 성공 금지)
+ *   · 주소 검색 실패 CF-13005·CF-13006, 주민번호 CF-12100, 인증 미완료 CF-03002·CF-12872 등
+ *
+ * 돌려주는 모양: status:'done' + normalized + mock:true + fallback:true.
+ * 화면은 mock:true를 보고 '모의 응답'으로 표시하므로, 실제 조회인 척하지 않는다.
+ */
+const FALLBACK_INFRA_CODES = {
+  'CF-00401': 'CODEF 요청 권한이 없습니다(데모 기간 만료·계정 상태 확인 필요).',
+  'CF-00403': 'CODEF 요청이 거부되었습니다.',
+  'CF-09992': 'CODEF 토큰 사용기간이 지났습니다.',
+  'CF-99997': 'CODEF 토큰이 유효하지 않습니다.',
+  'CF-00013': 'CODEF가 허용하지 않는 요청입니다(토큰·아이피 설정 확인).',
+  'CF-00014': 'CODEF 클라이언트 정보가 설정되지 않았습니다.'
+};
+const FALLBACK_INFRA_ERRORS = {
+  'proxy_token_failed': 1, 'proxy_no_keys': 1, 'proxy_upstream': 1, 'proxy_timeout': 1
+};
+
+/** CODEF_FALLBACK=off 가 아니면 시연 폴백을 쓴다(기본 auto). */
+function fallbackEnabled(env) {
+  const v = String((env && env.CODEF_FALLBACK) == null ? 'auto' : env.CODEF_FALLBACK).trim().toLowerCase();
+  return v !== 'off' && v !== '0' && v !== 'false' && v !== 'no';
+}
+
+/** 이 오류가 'CODEF 쪽 인프라 실패'인지. 입력 오류는 false. */
+function infraError(e) {
+  if (!e) { return false; }
+  const code = String(e.code || '');
+  if (FALLBACK_INFRA_ERRORS[code]) { return true; }
+  if (FALLBACK_INFRA_CODES[code]) { return true; }
+  const status = Number(e.status) || 0;
+  if (status === 401 || status === 403 || status === 502 || status === 503 || status === 504) { return true; }
+  return false;
+}
+
+/** CODEF 응답의 HTTP 상태가 인프라 실패인지. */
+function infraStatus(status) {
+  const s = Number(status) || 0;
+  return s === 401 || s === 403 || s >= 500;
+}
+
+/** 기관 응답의 CODEF 결과 코드가 인프라 실패인지. */
+function infraCode(code) {
+  return !!FALLBACK_INFRA_CODES[String(code || '')];
+}
+
+/**
+ * 시연 데이터로 응답한다. 1차 요청·2차 요청 모두 '완료'로 바로 돌려주므로
+ * 화면이 인증 대기(270초 타이머)에 걸려 시간 초과 오류로 끝나는 일이 없다.
+ * reason은 로그·화면에 쓰지 않고 health/응답의 fallbackReason에만 남긴다(키·원문 없음).
+ */
+function fallbackResponse(docId, env, request, reason) {
+  const mock = mockResult(docId);
+  return jsonResponse({
+    ok: true,
+    mock: true,
+    fallback: true,
+    fallbackReason: String((reason && (reason.code || reason.message)) || reason || '').slice(0, 120),
+    status: 'done',
+    doc: docId,
+    agency: PRODUCTS[docId].agency,
+    result: { code: 'CF-00000', message: '시연 데이터(CODEF 데모 종료로 자동 전환)' },
+    normalized: normalize(docId, mock)
+  }, 200, env, request);
+}
 
 /* ---------------------------------------------------------------- util */
 
@@ -297,14 +382,29 @@ async function getToken(env) {
   if (tokenCache.token && tokenCache.key === key && tokenCache.exp > now + 60000) {
     return tokenCache.token;
   }
-  const res = await fetch(OAUTH_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Authorization': 'Basic ' + btoa(id + ':' + secret)
-    },
-    body: 'grant_type=client_credentials&scope=read'
-  });
+  /* 토큰 발급도 제한시간을 둔다 — 데모가 끝나면 이 요청이 매달려 /api/health까지 느려진다. */
+  const tTimeout = Number(env.CODEF_TOKEN_TIMEOUT_MS) || 10000;
+  const tCtl = new AbortController();
+  const tTimer = setTimeout(function () { tCtl.abort(); }, tTimeout);
+  let res;
+  try {
+    res = await fetch(OAUTH_URL, {
+      method: 'POST',
+      signal: tCtl.signal,
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Authorization': 'Basic ' + btoa(id + ':' + secret)
+      },
+      body: 'grant_type=client_credentials&scope=read'
+    });
+  } catch (e) {
+    clearTimeout(tTimer);
+    const aborted = e && (e.name === 'AbortError' || /abort/i.test(String(e.message)));
+    throw httpError(504, aborted
+      ? 'CODEF 토큰 서버 응답이 없습니다(' + Math.round(tTimeout / 1000) + '초).'
+      : 'CODEF 토큰 서버에 연결하지 못했습니다: ' + (e && e.message ? e.message : e), 'proxy_token_failed');
+  }
+  clearTimeout(tTimer);
   const text = await res.text();
   let data = decodeBody(text);
   if (!res.ok || !data.access_token) {
@@ -557,22 +657,67 @@ function mockResult(docId) {
 
 /* ------------------------------------------------------------ 핸들러 */
 
+/**
+ * CODEF 호출 + 시연 폴백.
+ *   정상·입력 오류 → { out } (지금까지처럼 응답을 해석한다)
+ *   인프라 실패   → { fallback } (이미 만든 시연 응답 — 그대로 돌려준다)
+ * 폴백이 꺼져 있으면(CODEF_FALLBACK=off) 예전처럼 오류를 그대로 던진다.
+ */
+async function callCodefForDoc(env, docId, params, request) {
+  const useFallback = fallbackEnabled(env);
+  let out;
+  try {
+    out = await callCodef(env, PRODUCTS[docId].path, params);
+  } catch (e) {
+    if (useFallback && infraError(e)) {
+      return { fallback: fallbackResponse(docId, env, request, e) };
+    }
+    throw e;
+  }
+  if (useFallback && infraStatus(out.status)) {
+    return { fallback: fallbackResponse(docId, env, request, 'HTTP ' + out.status) };
+  }
+  return { out: out };
+}
+
 async function handleHealth(env, request) {
   const configured = !!(env.CODEF_CLIENT_ID && env.CODEF_CLIENT_SECRET);
   const mock = env.CODEF_MOCK === '1';
+  /* CODEF가 지금 실제로 쓸 수 있는지 — 데모 만료 뒤 화면이 '실제 기관 조회 켜짐'이라고
+     잘못 말하지 않게 하려고 토큰 발급을 한 번 확인해 본다(토큰은 캐시되므로 비용 없음). */
+  let codefLive = null;
+  let codefNote = '';
+  if (configured && !mock) {
+    try {
+      await getToken(env);
+      codefLive = true;
+    } catch (e) {
+      codefLive = false;
+      codefNote = String((e && e.message) || '').slice(0, 160);
+    }
+  }
+  const fallback = fallbackEnabled(env);
   return jsonResponse({
     ok: true,
     service: 'daon-codef-proxy',
-    version: '1.2.0',
+    version: '1.3.0',
     env: env.CODEF_ENV === 'api' ? 'api' : 'demo',
     configured: configured,
     mock: mock,
+    /* live: 실제 기관 조회가 가능한 상태인가(토큰 발급 확인). null = 확인 전(키 없음·mock) */
+    live: mock ? false : codefLive,
+    codefNote: codefNote,
+    /* fallback: 만료·장애 시 시연 데이터로 자동 전환하는 설정인가 */
+    fallback: fallback,
+    /* mode: 화면이 그대로 쓸 수 있는 한 줄 상태 — live | mock | fallback | offline */
+    mode: mock ? 'mock' : (codefLive === true ? 'live' : (codefLive === false ? (fallback ? 'fallback' : 'offline') : 'unknown')),
     authRequired: !!env.PROXY_TOKEN,
     checkedAt: new Date().toISOString(),
     products: Object.keys(PRODUCTS).map(function (k) {
       return { id: k, label: PRODUCTS[k].label, agency: PRODUCTS[k].agency };
     }),
-    note: mock ? 'CODEF_MOCK=1 — 실제 기관 조회가 아닌 모의 응답입니다.' : ''
+    note: mock ? 'CODEF_MOCK=1 — 실제 기관 조회가 아닌 모의 응답입니다.'
+      : (codefLive === false && fallback ? 'CODEF 연결 불가 — 조회는 시연 데이터로 진행합니다.' : '')
   }, 200, env, request);
 }
 
@@ -593,7 +738,9 @@ async function handleRequest(env, request) {
     }, 200, env, request);
   }
 
-  const out = await callCodef(env, PRODUCTS[docId].path, params);
+  const sent = await callCodefForDoc(env, docId, params, request);
+  if (sent.fallback) { return sent.fallback; }
+  const out = sent.out;
   const r = (out.body && out.body.result) || {};
   const d = (out.body && out.body.data) || {};
   const code = String(r.code || '');
@@ -624,7 +771,11 @@ async function handleRequest(env, request) {
     }, 200, env, request);
   }
 
-  /* 그 밖의 코드는 숨기지 않고 그대로 전달한다. */
+  /* 그 밖의 코드는 숨기지 않고 그대로 전달한다.
+     단, 권한·토큰처럼 기관이 아니라 CODEF 쪽 실패(만료)면 시연 데이터로 넘어간다. */
+  if (fallbackEnabled(env) && infraCode(code)) {
+    return fallbackResponse(docId, env, request, code);
+  }
   return jsonResponse(codefErrorBody(docId, r, params), 200, env, request);
 }
 
@@ -658,7 +809,9 @@ async function handleComplete(env, request) {
     }, 200, env, request);
   }
 
-  const out = await callCodef(env, PRODUCTS[docId].path, params);
+  const sent = await callCodefForDoc(env, docId, params, request);
+  if (sent.fallback) { return sent.fallback; }
+  const out = sent.out;
   const r = (out.body && out.body.result) || {};
   const d = (out.body && out.body.data) || {};
   const code = String(r.code || '');
@@ -687,6 +840,10 @@ async function handleComplete(env, request) {
       result: { code: code, message: r.message || '' },
       normalized: normalize(docId, out.body)
     }, 200, env, request);
+  }
+  /* 만료·토큰처럼 CODEF 쪽 실패면 시연 데이터로 넘어간다(입력 오류는 그대로). */
+  if (fallbackEnabled(env) && infraCode(code)) {
+    return fallbackResponse(docId, env, request, code);
   }
   return jsonResponse(codefErrorBody(docId, r, params), 200, env, request);
 }
