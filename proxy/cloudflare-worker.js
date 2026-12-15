@@ -160,6 +160,7 @@ let tokenCache = { key: '', token: '', exp: 0 };
  *   · 연결 실패·시간 초과                            proxy_upstream · 504
  *   · 기관 응답이 HTTP 401/403/5xx
  *   · 권한·토큰·클라이언트 설정 오류 코드            CF-00401 · CF-09992 · CF-99997 · CF-00013 · CF-00014
+ *   · 데모 한도(하루 100건) 소진                  CF-00022 · CF-00023 · CF-12962 · CF-12963 · CF-12965
  *
  * 넘어가지 않는 것 — 사용자가 고칠 수 있는 입력 오류는 그대로 돌려준다(가짜 성공 금지)
  *   · 주소 검색 실패 CF-13005·CF-13006, 주민번호 CF-12100, 인증 미완료 CF-03002·CF-12872 등
@@ -173,7 +174,13 @@ const FALLBACK_INFRA_CODES = {
   'CF-09992': 'CODEF 토큰 사용기간이 지났습니다.',
   'CF-99997': 'CODEF 토큰이 유효하지 않습니다.',
   'CF-00013': 'CODEF가 허용하지 않는 요청입니다(토큰·아이피 설정 확인).',
-  'CF-00014': 'CODEF 클라이언트 정보가 설정되지 않았습니다.'
+  'CF-00014': 'CODEF 클라이언트 정보가 설정되지 않았습니다.',
+  /* 데모 한도(하루 100건) 소진도 사용자가 풀 수 없는 막힘이다 — 심사·시연 중 오류 화면 대신 시연으로 */
+  'CF-00022': 'CODEF 일일 요청 가능 건수를 넘었습니다.',
+  'CF-00023': 'CODEF 일일 요청 한도(IP 제한)를 넘었습니다.',
+  'CF-12962': '(1일) 한도 초과입니다.',
+  'CF-12963': '(전체) 한도 초과입니다.',
+  'CF-12965': '1회·1일 한도 초과입니다.'
 };
 const FALLBACK_INFRA_ERRORS = {
   'proxy_token_failed': 1, 'proxy_no_keys': 1, 'proxy_upstream': 1, 'proxy_timeout': 1
@@ -700,7 +707,7 @@ async function handleHealth(env, request) {
   return jsonResponse({
     ok: true,
     service: 'daon-codef-proxy',
-    version: '1.3.0',
+    version: '1.3.1',
     env: env.CODEF_ENV === 'api' ? 'api' : 'demo',
     configured: configured,
     mock: mock,
