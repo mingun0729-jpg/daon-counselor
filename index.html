@@ -5337,9 +5337,19 @@ body.easy .qchip{font-size:16px}
     fetchState.log.push({ icon: icon, text: text, tone: tone || 'ok' });
     if (fetchState.log.length > 14) { fetchState.log.shift(); }
   }
+  /* 지금 첨부된 조회 서류 중에 시연(모의) 응답이 섞였는지 — 화면 표기에 쓴다. */
+  function anyMockFetched() {
+    var f = (typeof state !== 'undefined' && state.fetched) ? state.fetched : {};
+    for (var k in f) { if (f.hasOwnProperty(k) && f[k] && f[k].mock) { return true; } }
+    return false;
+  }
   function renderAgentLog() {
     var box = $('#agentLog'), list = $('#alList'), badge = $('#agentLogBadge');
-    if (badge) { badge.textContent = fetchState.mode === 'real' ? '실제 조회' : '시연'; }
+    if (badge) {
+      /* 시연 폴백·모의 응답으로 받은 서류는 '실제 조회'라고 적지 않는다. */
+      badge.textContent = fetchState.mode !== 'real' ? '시연'
+        : (anyMockFetched() ? '시연(모의)' : '실제 조회');
+    }
     if (!box || !list) { return; }
     if (!fetchState.log.length) { box.hidden = true; list.innerHTML = ''; return; }
     box.hidden = false;
@@ -6569,8 +6579,11 @@ body.easy .qchip{font-size:16px}
     setTimeout(function () {
       if (overlayOpen('login')) { closeLogin(); }
       render();
-      toast(got ? '실제 조회 서류 ' + got + '장을 신청서에 반영했습니다' : '실제 조회로 받은 서류가 없습니다');
-      announce(got ? '실제 기관 조회 서류 ' + got + '장을 신청서에 반영했습니다.' : '실제 조회로 받은 서류가 없습니다.');
+      var allMock = got > 0 && anyMockFetched();
+      toast(got ? ((allMock ? '시연 데이터로 서류 ' : '실제 조회 서류 ') + got + '장을 신청서에 반영했습니다')
+        : '실제 조회로 받은 서류가 없습니다');
+      announce(got ? ((allMock ? '시연 데이터로 서류 ' : '실제 기관 조회 서류 ') + got + '장을 신청서에 반영했습니다.')
+        : '실제 조회로 받은 서류가 없습니다.');
     }, 650);
   }
 
