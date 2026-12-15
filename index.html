@@ -6572,7 +6572,7 @@ body.easy .qchip{font-size:16px}
     fetchState.running = false;
     fetchState.agency = null;
     var got = realState.done.length;
-    pushLog('✅', '실제 기관 조회 서류 ' + got + '장 반영', 'ok');
+    pushLog('✅', (got && anyMockFetched() ? '시연(모의) 서류 ' : '실제 기관 조회 서류 ') + got + '장 반영', 'ok');
     renderLoginRun();
     render();
     scheduleSave();
